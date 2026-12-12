@@ -3,7 +3,7 @@ const { motion, AnimatePresence } = window.Motion;
 
 // Configuración global para WhatsApp y Google Sheets Webhook
 const ADVISOR_WHATSAPP = "573114411028"; // Reemplazar con el número del asesor (ej: 573101234567)
-const GOOGLE_SHEETS_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbwymD6wabg2sLmpxni8xEjqwuBMS9n_Tw2j00czoSeLxMe6tDOOcbv9EUebG5jSmXYifw/exec"; // Pegar aquí la URL de Google Apps Script si se desea conectar
+const GOOGLE_SHEETS_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbzKuFtG9rvTJm11R-_LOKQzhdqTvAkgbOyVQAvplgxGZf85Zs1gs8CZXYxbI4J26Vq0ng/exec"; // Pegar aquí la URL de Google Apps Script si se desea conectar
 
 function App() {
     const [currency, setCurrency] = useState('COP');
