@@ -1,5 +1,9 @@
-const { useState, useEffect, useMemo } = React;
+const { useState, useEffect, useMemo, useRef } = React;
 const { motion, AnimatePresence } = window.Motion;
+
+// Configuración global para WhatsApp y Google Sheets Webhook
+const ADVISOR_WHATSAPP = "573114411028"; // Reemplazar con el número del asesor (ej: 573101234567)
+const GOOGLE_SHEETS_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbwymD6wabg2sLmpxni8xEjqwuBMS9n_Tw2j00czoSeLxMe6tDOOcbv9EUebG5jSmXYifw/exec"; // Pegar aquí la URL de Google Apps Script si se desea conectar
 
 function App() {
     const [currency, setCurrency] = useState('COP');
@@ -7,16 +11,51 @@ function App() {
     const [searchDestination, setSearchDestination] = useState('');
     const [searchCheckIn, setSearchCheckIn] = useState('2026-06-15');
     const [searchCheckOut, setSearchCheckOut] = useState('2026-06-18');
-    const [searchGuests, setSearchGuests] = useState('6 huéspedes');
+    const [searchGuests, setSearchGuests] = useState(4); // Número exacto de huéspedes
     
+    // Estados para autocompletado de destino y selector de huéspedes
+    const [isDestinationOpen, setIsDestinationOpen] = useState(false);
+    const [isGuestsOpen, setIsGuestsOpen] = useState(false);
+    const destinationRef = useRef(null);
+    const guestsRef = useRef(null);
+
     // Estado para el modal de reserva
     const [selectedProperty, setSelectedProperty] = useState(null);
     const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
     const [isConfirmed, setIsConfirmed] = useState(false);
     const [favorites, setFavorites] = useState({});
 
-    // Obtener categorías desde el módulo de datos
+    // Estados editables dentro del modal de reserva
+    const [modalCheckIn, setModalCheckIn] = useState('2026-06-15');
+    const [modalCheckOut, setModalCheckOut] = useState('2026-06-18');
+    const [modalGuests, setModalGuests] = useState(2);
+    const [includePet, setIncludePet] = useState(false);
+    const [clientName, setClientName] = useState('');
+    const [clientPhone, setClientPhone] = useState('');
+    const [clientNotes, setClientNotes] = useState('');
+
+    // Obtener categorías y destinos únicos desde el módulo de datos
     const categories = window.AlojamientosDB.getCategories();
+    
+    const uniqueDestinations = useMemo(() => {
+        const props = window.AlojamientosDB.getAllProperties();
+        const locations = props.map(p => p.location);
+        return [...new Set(locations)];
+    }, []);
+
+    // Cerrar menús desplegables al hacer click fuera
+    useEffect(() => {
+        const handleClickOutside = (event) => {
+            if (destinationRef.current && !destinationRef.current.contains(event.target)) {
+                setIsDestinationOpen(false);
+            }
+            if (guestsRef.current && !guestsRef.current.contains(event.target)) {
+                setIsGuestsOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+    }, []);
 
     // Favoritos toggle
     const toggleFavorite = (id, e) => {
@@ -24,13 +63,25 @@ function App() {
         setFavorites(prev => ({ ...prev, [id]: !prev[id] }));
     };
 
-    // Filtrado de propiedades usando los helpers de AlojamientosDB
+    // Calcular noches entre check-in y check-out
+    const nightsCount = useMemo(() => {
+        const start = new Date(searchCheckIn);
+        const end = new Date(searchCheckOut);
+        const diffTime = end - start;
+        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        return diffDays > 0 ? diffDays : 3;
+    }, [searchCheckIn, searchCheckOut]);
+
+    // Filtrado de propiedades considerando categoría, destino y número de huéspedes
     const filteredProperties = useMemo(() => {
-        return window.AlojamientosDB.filterProperties({
+        const allProps = window.AlojamientosDB.filterProperties({
             category: selectedCategory,
             destination: searchDestination
         });
-    }, [selectedCategory, searchDestination]);
+
+        // Filtrar adicionalmente por capacidad de huéspedes seleccionada
+        return allProps.filter(prop => prop.guests >= searchGuests);
+    }, [selectedCategory, searchDestination, searchGuests]);
 
     // Formateador de moneda
     const formatPrice = (prop) => {
@@ -46,12 +97,97 @@ function App() {
         if (window.lucide) {
             window.lucide.createIcons();
         }
-    }, [selectedCategory, isBookingModalOpen, filteredProperties]);
+    }, [selectedCategory, isBookingModalOpen, filteredProperties, isDestinationOpen, isGuestsOpen]);
 
     const handleOpenBooking = (prop) => {
         setSelectedProperty(prop);
+        setModalGuests(Math.min(searchGuests, prop.guests));
+        setIncludePet(false);
+        setClientName('');
+        setClientPhone('');
+        setClientNotes('');
         setIsConfirmed(false);
         setIsBookingModalOpen(true);
+    };
+
+    // Calcular noches dinámicamente en el modal
+    const modalNights = useMemo(() => {
+        const start = new Date(modalCheckIn);
+        const end = new Date(modalCheckOut);
+        const diffTime = end - start;
+        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        return diffDays > 0 ? diffDays : 1;
+    }, [modalCheckIn, modalCheckOut]);
+
+    // Calcular costos totales en el modal
+    const modalPricing = useMemo(() => {
+        if (!selectedProperty) return { baseCOP: 0, baseUSD: 0, cleaningCOP: 120000, cleaningUSD: 30, taxCOP: 0, taxUSD: 0, totalCOP: 0, totalUSD: 0 };
+        
+        const baseCOP = selectedProperty.priceCOP * modalNights;
+        const baseUSD = selectedProperty.priceUSD * modalNights;
+        const cleaningCOP = 120000;
+        const cleaningUSD = 30;
+        const taxCOP = Math.round(baseCOP * 0.19);
+        const taxUSD = Math.round(baseUSD * 0.19);
+        const totalCOP = baseCOP + cleaningCOP + taxCOP;
+        const totalUSD = baseUSD + cleaningUSD + taxUSD;
+
+        return { baseCOP, baseUSD, cleaningCOP, cleaningUSD, taxCOP, taxUSD, totalCOP, totalUSD };
+    }, [selectedProperty, modalNights]);
+
+    // Manejar envío de solicitud de reserva (Google Sheets + WhatsApp)
+    const handleConfirmBooking = (e) => {
+        e.preventDefault();
+        if (!clientName.trim() || !clientPhone.trim()) {
+            alert('Por favor completa tu Nombre y Teléfono/WhatsApp.');
+            return;
+        }
+
+        const bookingData = {
+            timestamp: new Date().toISOString(),
+            propertyId: selectedProperty.id,
+            propertyTitle: selectedProperty.title,
+            location: selectedProperty.location,
+            checkIn: modalCheckIn,
+            checkOut: modalCheckOut,
+            nights: modalNights,
+            guests: modalGuests,
+            includePet: includePet ? 'Sí' : 'No',
+            clientName,
+            clientPhone,
+            clientNotes,
+            currency,
+            estimatedTotal: currency === 'COP' ? `$${modalPricing.totalCOP.toLocaleString('es-CO')} COP` : `$${modalPricing.totalUSD} USD`
+        };
+
+        // Enviar a Google Sheets Webhook si está configurado
+        if (GOOGLE_SHEETS_WEBHOOK_URL && GOOGLE_SHEETS_WEBHOOK_URL.trim() !== '') {
+            fetch(GOOGLE_SHEETS_WEBHOOK_URL, {
+                method: 'POST',
+                mode: 'no-cors',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(bookingData)
+            }).catch(err => console.log('Google Sheets Sync:', err));
+        }
+
+        // Construir mensaje ordenado para WhatsApp
+        const waMessage = `Hola, quiero solicitar la siguiente reserva en Evasión & Natura:
+🏡 *${selectedProperty.title}*
+📍 Ubicación: ${selectedProperty.location}
+📅 Check-in: ${modalCheckIn}
+📅 Check-out: ${modalCheckOut} (${modalNights} noches)
+👥 Huéspedes: ${modalGuests}
+🐾 Incluye mascota: ${includePet ? 'Sí' : 'No'}
+👤 Cliente: ${clientName}
+📞 Teléfono: ${clientPhone}
+💬 Notas: ${clientNotes || 'Ninguna'}
+💰 Total Estimado: ${bookingData.estimatedTotal} (${currency})`.trim();
+
+        // Abrir WhatsApp en nueva pestaña
+        const whatsappUrl = `https://wa.me/${ADVISOR_WHATSAPP}?text=${encodeURIComponent(waMessage)}`;
+        window.open(whatsappUrl, '_blank');
+
+        setIsConfirmed(true);
     };
 
     return (
@@ -107,7 +243,7 @@ function App() {
                 </div>
             </header>
 
-            {/* HERO SECTION CON BUSCADOR FLOTANTE */}
+            {/* HERO SECTION CON BUSCADOR FLOTANTE AVANZADO */}
             <section className="relative min-h-[580px] lg:min-h-[640px] flex items-center justify-center overflow-hidden">
                 {/* Imagen de fondo de alto impacto */}
                 <div className="absolute inset-0 z-0">
@@ -138,66 +274,145 @@ function App() {
                         </p>
                     </motion.div>
 
-                    {/* Buscador Flotante Estilo Cápsula Avanzada */}
+                    {/* Buscador Flotante Interactivo Avanzado */}
                     <motion.div 
                         initial={{ opacity: 0, y: 30 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.7, delay: 0.2 }}
-                        className="bg-white rounded-3xl p-3 shadow-2xl max-w-4xl mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 border border-ivory-200"
+                        className="bg-white rounded-3xl p-3 shadow-2xl max-w-5xl mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 border border-ivory-200 relative text-left"
                     >
-                        {/* Destino */}
-                        <div className="flex items-center space-x-3 p-3 rounded-2xl hover:bg-ivory-50 transition-colors text-left cursor-pointer">
-                            <div className="w-10 h-10 rounded-xl bg-forest-900/10 text-forest-900 flex items-center justify-center shrink-0">
-                                <i data-lucide="map-pin" className="w-5 h-5"></i>
+                        {/* 1. Destino con Autocompletado Desplegable */}
+                        <div className="relative p-3 rounded-2xl hover:bg-ivory-50 transition-colors cursor-pointer" ref={destinationRef}>
+                            <div className="flex items-center space-x-3" onClick={() => setIsDestinationOpen(prev => !prev)}>
+                                <div className="w-10 h-10 rounded-xl bg-forest-900/10 text-forest-900 flex items-center justify-center shrink-0">
+                                    <i data-lucide="map-pin" className="w-5 h-5"></i>
+                                </div>
+                                <div className="w-full">
+                                    <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500">Destino</label>
+                                    <input 
+                                        type="text" 
+                                        placeholder="¿A dónde quieres ir?" 
+                                        value={searchDestination}
+                                        onChange={(e) => {
+                                            setSearchDestination(e.target.value);
+                                            setIsDestinationOpen(true);
+                                        }}
+                                        onClick={() => setIsDestinationOpen(true)}
+                                        className="w-full text-sm font-semibold text-charcoal-800 bg-transparent focus:outline-none placeholder:text-gray-400 cursor-pointer"
+                                    />
+                                </div>
                             </div>
-                            <div className="w-full">
-                                <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500">Destino</label>
-                                <input 
-                                    type="text" 
-                                    placeholder="¿A dónde quieres ir?" 
-                                    value={searchDestination}
-                                    onChange={(e) => setSearchDestination(e.target.value)}
-                                    className="w-full text-sm font-semibold text-charcoal-800 bg-transparent focus:outline-none placeholder:text-gray-400"
-                                />
-                            </div>
+
+                            {/* Dropdown de sugerencias de destinos */}
+                            {isDestinationOpen && (
+                                <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl shadow-xl border border-ivory-200 z-50 overflow-hidden max-h-60 overflow-y-auto">
+                                    <div 
+                                        className="px-4 py-2.5 text-xs font-semibold text-gray-500 hover:bg-ivory-100 cursor-pointer border-b border-ivory-100"
+                                        onClick={() => { setSearchDestination(''); setIsDestinationOpen(false); }}
+                                    >
+                                        🌐 Todos los destinos
+                                    </div>
+                                    {uniqueDestinations
+                                        .filter(loc => loc.toLowerCase().includes(searchDestination.toLowerCase()))
+                                        .map((loc, idx) => (
+                                            <div 
+                                                key={idx}
+                                                className="px-4 py-3 text-xs font-semibold text-charcoal-800 hover:bg-forest-900 hover:text-white transition-colors cursor-pointer flex items-center space-x-2"
+                                                onClick={() => {
+                                                    setSearchDestination(loc);
+                                                    setIsDestinationOpen(false);
+                                                }}
+                                            >
+                                                <i data-lucide="map-pin" className="w-3.5 h-3.5"></i>
+                                                <span>{loc}</span>
+                                            </div>
+                                        ))
+                                    }
+                                </div>
+                            )}
                         </div>
 
-                        {/* Fechas */}
-                        <div className="flex items-center space-x-3 p-3 rounded-2xl hover:bg-ivory-50 transition-colors text-left cursor-pointer">
+                        {/* 2. Check-in con selector de fecha nativo */}
+                        <div className="flex items-center space-x-3 p-3 rounded-2xl hover:bg-ivory-50 transition-colors">
                             <div className="w-10 h-10 rounded-xl bg-forest-900/10 text-forest-900 flex items-center justify-center shrink-0">
                                 <i data-lucide="calendar" className="w-5 h-5"></i>
                             </div>
                             <div className="w-full">
-                                <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500">Check-in / Out</label>
-                                <div className="text-xs font-semibold text-charcoal-800 pt-0.5">
-                                    15 Jun - 18 Jun
-                                </div>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500">Check-in</label>
+                                <input 
+                                    type="date" 
+                                    value={searchCheckIn}
+                                    onChange={(e) => setSearchCheckIn(e.target.value)}
+                                    className="w-full text-xs font-semibold text-charcoal-800 bg-transparent focus:outline-none cursor-pointer pt-0.5"
+                                />
                             </div>
                         </div>
 
-                        {/* Huéspedes */}
-                        <div className="flex items-center space-x-3 p-3 rounded-2xl hover:bg-ivory-50 transition-colors text-left cursor-pointer">
+                        {/* 3. Check-out con selector de fecha nativo */}
+                        <div className="flex items-center space-x-3 p-3 rounded-2xl hover:bg-ivory-50 transition-colors">
                             <div className="w-10 h-10 rounded-xl bg-forest-900/10 text-forest-900 flex items-center justify-center shrink-0">
-                                <i data-lucide="users" className="w-5 h-5"></i>
+                                <i data-lucide="calendar-check" className="w-5 h-5"></i>
                             </div>
                             <div className="w-full">
-                                <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500">Huéspedes</label>
-                                <select 
-                                    value={searchGuests} 
-                                    onChange={(e) => setSearchGuests(e.target.value)}
-                                    className="w-full text-xs font-semibold text-charcoal-800 bg-transparent focus:outline-none cursor-pointer"
-                                >
-                                    <option>2 huéspedes • 1 habitación</option>
-                                    <option>6 huéspedes • 3 habitaciones</option>
-                                    <option>12+ huéspedes • Finca entera</option>
-                                </select>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500">Check-out</label>
+                                <input 
+                                    type="date" 
+                                    value={searchCheckOut}
+                                    onChange={(e) => setSearchCheckOut(e.target.value)}
+                                    className="w-full text-xs font-semibold text-charcoal-800 bg-transparent focus:outline-none cursor-pointer pt-0.5"
+                                />
                             </div>
                         </div>
 
-                        {/* Botón Buscar */}
-                        <button className="bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-2xl px-6 py-4 flex items-center justify-center space-x-2 shadow-lg hover:shadow-amber-600/30 transition-all">
+                        {/* 4. Huéspedes con selector flexible interactivo */}
+                        <div className="relative p-3 rounded-2xl hover:bg-ivory-50 transition-colors cursor-pointer" ref={guestsRef}>
+                            <div className="flex items-center space-x-3" onClick={() => setIsGuestsOpen(prev => !prev)}>
+                                <div className="w-10 h-10 rounded-xl bg-forest-900/10 text-forest-900 flex items-center justify-center shrink-0">
+                                    <i data-lucide="users" className="w-5 h-5"></i>
+                                </div>
+                                <div className="w-full">
+                                    <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500">Huéspedes</label>
+                                    <div className="text-xs font-semibold text-charcoal-800 pt-0.5">
+                                        {searchGuests} {searchGuests === 1 ? 'huésped' : 'huéspedes'}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Dropdown de selección de huéspedes */}
+                            {isGuestsOpen && (
+                                <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl shadow-xl border border-ivory-200 z-50 p-4 space-y-3">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-xs font-bold text-charcoal-800">Número de huéspedes:</span>
+                                        <span className="text-sm font-bold text-forest-900">{searchGuests}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between space-x-2">
+                                        {[1, 2, 3, 4, 5, 6, 8, 10, 14, 18].map(num => (
+                                            <button
+                                                key={num}
+                                                type="button"
+                                                onClick={() => {
+                                                    setSearchGuests(num);
+                                                    setIsGuestsOpen(false);
+                                                }}
+                                                className={`w-8 h-8 rounded-xl text-xs font-bold transition-all ${
+                                                    searchGuests === num 
+                                                        ? 'bg-forest-900 text-white shadow-sm' 
+                                                        : 'bg-ivory-100 text-charcoal-800 hover:bg-ivory-200'
+                                                }`}
+                                            >
+                                                {num}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <p className="text-[10px] text-gray-400 text-center">Filtra alojamientos con capacidad para este grupo o más.</p>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* 5. Botón Buscar */}
+                        <button className="bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-2xl px-6 py-4 flex items-center justify-center space-x-2 shadow-lg hover:shadow-amber-600/30 transition-all self-center">
                             <i data-lucide="search" className="w-5 h-5"></i>
-                            <span>Buscar disponibilidad</span>
+                            <span>Buscar</span>
                         </button>
                     </motion.div>
                 </div>
@@ -236,7 +451,7 @@ function App() {
                             {selectedCategory === 'all' ? 'Alojamientos Destacados en Colombia' : categories.find(c => c.id === selectedCategory)?.name}
                         </h2>
                         <p className="text-sm text-gray-500 mt-1">
-                            Mostrando {filteredProperties.length} propiedades exclusivas verificadas
+                            Mostrando {filteredProperties.length} propiedades exclusivas verificadas para {searchGuests} huéspedes
                         </p>
                     </div>
                     <div className="hidden sm:flex items-center space-x-2 text-xs font-semibold text-gray-500 bg-ivory-100 px-4 py-2 rounded-xl border border-ivory-200">
@@ -251,9 +466,9 @@ function App() {
                             <i data-lucide="search-x" className="w-8 h-8"></i>
                         </div>
                         <h3 className="text-lg font-serif font-bold text-charcoal-900">No encontramos alojamientos con esos criterios</h3>
-                        <p className="text-sm text-gray-500 mt-1 mb-6">Intenta cambiando el filtro de categoría o limpiando la búsqueda.</p>
+                        <p className="text-sm text-gray-500 mt-1 mb-6">Intenta cambiando el filtro de categoría, destino o reduciendo el número de huéspedes.</p>
                         <button 
-                            onClick={() => { setSelectedCategory('all'); setSearchDestination(''); }}
+                            onClick={() => { setSelectedCategory('all'); setSearchDestination(''); setSearchGuests(4); }}
                             className="bg-forest-900 text-white px-6 py-3 rounded-xl font-semibold text-sm hover:bg-forest-950 transition-all"
                         >
                             Ver todos los alojamientos
@@ -507,8 +722,8 @@ function App() {
                                 </div>
                             </div>
 
-                            {/* Cuerpo del modal / Resumen de reserva */}
-                            <div className="p-6 sm:p-8">
+                            {/* Cuerpo del modal / Resumen de reserva editable */}
+                            <div className="p-6 sm:p-8 max-h-[80vh] overflow-y-auto">
                                 {isConfirmed ? (
                                     <div className="text-center py-8 space-y-4">
                                         <div className="w-16 h-16 bg-forest-900 text-white rounded-full flex items-center justify-center mx-auto shadow-lg">
@@ -516,7 +731,7 @@ function App() {
                                         </div>
                                         <h4 className="font-serif font-bold text-2xl text-forest-900">¡Reserva Solicitada con Éxito!</h4>
                                         <p className="text-sm text-gray-600 max-w-md mx-auto">
-                                            Hemos recibido su solicitud para <strong className="text-charcoal-900">{selectedProperty.title}</strong>. Un anfitrión y un asesor se pondrán en contacto vía WhatsApp en menos de 15 minutos para confirmar el pago.
+                                            Hemos abierto WhatsApp con el resumen para <strong className="text-charcoal-900">{selectedProperty.title}</strong>. Un asesor continuará la atención y confirmación de pago de inmediato.
                                         </p>
                                         <button 
                                             onClick={() => setIsBookingModalOpen(false)}
@@ -526,68 +741,174 @@ function App() {
                                         </button>
                                     </div>
                                 ) : (
-                                    <div>
-                                        <h4 className="font-serif font-bold text-lg text-charcoal-900 mb-4">Desglose de tu reserva</h4>
+                                    <form onSubmit={handleConfirmBooking} className="space-y-6">
+                                        <div>
+                                            <h4 className="font-serif font-bold text-lg text-charcoal-900 mb-1">Personaliza tu estancia</h4>
+                                            <p className="text-xs text-gray-500">Puedes modificar fechas, huéspedes y datos de contacto antes de solicitar.</p>
+                                        </div>
                                         
-                                        <div className="grid grid-cols-2 gap-4 mb-6">
-                                            <div className="bg-ivory-100 p-4 rounded-2xl border border-ivory-200">
-                                                <span className="text-[11px] font-bold uppercase text-gray-500 block">Fechas</span>
-                                                <span className="text-xs font-semibold text-charcoal-900 mt-1 block">15 Jun - 18 Jun 2026</span>
-                                                <span className="text-[11px] text-forest-900 font-medium">3 noches</span>
+                                        {/* Fechas y Huéspedes editables */}
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                            <div className="bg-ivory-100 p-4 rounded-2xl border border-ivory-200 space-y-2">
+                                                <div className="flex justify-between items-center">
+                                                    <label className="text-[11px] font-bold uppercase text-gray-500">Check-in / Check-out</label>
+                                                    <span className="text-[11px] text-forest-900 font-bold">{modalNights} {modalNights === 1 ? 'noche' : 'noches'}</span>
+                                                </div>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <div>
+                                                        <span className="text-[10px] text-gray-400 block">Llegada</span>
+                                                        <input 
+                                                            type="date" 
+                                                            value={modalCheckIn}
+                                                            onChange={(e) => setModalCheckIn(e.target.value)}
+                                                            className="w-full text-xs font-semibold text-charcoal-900 bg-white p-2 rounded-xl border border-ivory-200 focus:outline-none"
+                                                            required
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <span className="text-[10px] text-gray-400 block">Salida</span>
+                                                        <input 
+                                                            type="date" 
+                                                            value={modalCheckOut}
+                                                            onChange={(e) => setModalCheckOut(e.target.value)}
+                                                            className="w-full text-xs font-semibold text-charcoal-900 bg-white p-2 rounded-xl border border-ivory-200 focus:outline-none"
+                                                            required
+                                                        />
+                                                    </div>
+                                                </div>
                                             </div>
-                                            <div className="bg-ivory-100 p-4 rounded-2xl border border-ivory-200">
-                                                <span className="text-[11px] font-bold uppercase text-gray-500 block">Huéspedes</span>
-                                                <span className="text-xs font-semibold text-charcoal-900 mt-1 block">{searchGuests}</span>
-                                                <span className="text-[11px] text-forest-900 font-medium">Acceso completo</span>
+
+                                            <div className="bg-ivory-100 p-4 rounded-2xl border border-ivory-200 flex flex-col justify-between">
+                                                <div className="flex justify-between items-center mb-2">
+                                                    <label className="text-[11px] font-bold uppercase text-gray-500">Huéspedes</label>
+                                                    <span className="text-[11px] text-forest-900 font-bold">Máx. {selectedProperty.guests}</span>
+                                                </div>
+                                                <div className="flex items-center justify-between bg-white px-4 py-2 rounded-xl border border-ivory-200">
+                                                    <span className="text-xs font-semibold text-charcoal-900">{modalGuests} {modalGuests === 1 ? 'huésped' : 'huéspedes'}</span>
+                                                    <div className="flex items-center space-x-2">
+                                                        <button 
+                                                            type="button"
+                                                            onClick={() => setModalGuests(prev => Math.max(1, prev - 1))}
+                                                            className="w-7 h-7 rounded-lg bg-ivory-100 hover:bg-ivory-200 flex items-center justify-center text-charcoal-900 font-bold text-xs transition-all"
+                                                        >
+                                                            -
+                                                        </button>
+                                                        <button 
+                                                            type="button"
+                                                            onClick={() => setModalGuests(prev => Math.min(selectedProperty.guests, prev + 1))}
+                                                            className="w-7 h-7 rounded-lg bg-ivory-100 hover:bg-ivory-200 flex items-center justify-center text-charcoal-900 font-bold text-xs transition-all"
+                                                        >
+                                                            +
+                                                        </button>
+                                                    </div>
+                                                </div>
                                             </div>
                                         </div>
 
-                                        <div className="space-y-3 text-sm border-y border-ivory-200 py-4 mb-6">
-                                            <div className="flex justify-between text-gray-600">
-                                                <span>Tarifa por 3 noches</span>
+                                        {/* Checkbox Mascota si la propiedad es Pet-Friendly */}
+                                        {selectedProperty.petFriendly && (
+                                            <div className="flex items-center space-x-3 bg-forest-900/5 p-3.5 rounded-2xl border border-forest-900/10">
+                                                <input 
+                                                    type="checkbox" 
+                                                    id="petCheckbox"
+                                                    checked={includePet}
+                                                    onChange={(e) => setIncludePet(e.target.checked)}
+                                                    className="w-4 h-4 accent-forest-900 rounded cursor-pointer"
+                                                />
+                                                <label htmlFor="petCheckbox" className="text-xs font-semibold text-forest-900 cursor-pointer flex items-center space-x-1.5">
+                                                    <i data-lucide="dog" className="w-4 h-4"></i>
+                                                    <span>Incluye mascota (Pet-Friendly verificado)</span>
+                                                </label>
+                                            </div>
+                                        )}
+
+                                        {/* Formulario de datos del cliente */}
+                                        <div className="space-y-3 bg-ivory-50 p-4 rounded-2xl border border-ivory-200">
+                                            <h5 className="text-xs font-bold uppercase tracking-wider text-gray-600">Datos de contacto</h5>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                <div>
+                                                    <label className="block text-[11px] font-semibold text-gray-500 mb-1">Nombre completo *</label>
+                                                    <input 
+                                                        type="text" 
+                                                        placeholder="Ej. Camila Torres" 
+                                                        value={clientName}
+                                                        onChange={(e) => setClientName(e.target.value)}
+                                                        className="w-full text-xs font-semibold text-charcoal-900 bg-white p-2.5 rounded-xl border border-ivory-200 focus:outline-none focus:border-forest-900"
+                                                        required
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-[11px] font-semibold text-gray-500 mb-1">Teléfono / WhatsApp *</label>
+                                                    <input 
+                                                        type="tel" 
+                                                        placeholder="Ej. +57 310 1234567" 
+                                                        value={clientPhone}
+                                                        onChange={(e) => setClientPhone(e.target.value)}
+                                                        className="w-full text-xs font-semibold text-charcoal-900 bg-white p-2.5 rounded-xl border border-ivory-200 focus:outline-none focus:border-forest-900"
+                                                        required
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div>
+                                                <label className="block text-[11px] font-semibold text-gray-500 mb-1">Notas o solicitudes especiales (opcional)</label>
+                                                <textarea 
+                                                    rows="2"
+                                                    placeholder="Horarios de llegada, alimentación, evento especial..." 
+                                                    value={clientNotes}
+                                                    onChange={(e) => setClientNotes(e.target.value)}
+                                                    className="w-full text-xs font-semibold text-charcoal-900 bg-white p-2.5 rounded-xl border border-ivory-200 focus:outline-none focus:border-forest-900 resize-none"
+                                                ></textarea>
+                                            </div>
+                                        </div>
+
+                                        {/* Desglose de precios dinámico */}
+                                        <div className="space-y-2.5 text-sm border-t border-ivory-200 pt-4">
+                                            <div className="flex justify-between text-gray-600 text-xs">
+                                                <span>Tarifa por {modalNights} {modalNights === 1 ? 'noche' : 'noches'}</span>
                                                 <span className="font-semibold text-charcoal-900">
-                                                    {currency === 'COP' ? `$${(selectedProperty.priceCOP * 3).toLocaleString('es-CO')} COP` : `$${selectedProperty.priceUSD * 3} USD`}
+                                                    {currency === 'COP' ? `$${modalPricing.baseCOP.toLocaleString('es-CO')} COP` : `$${modalPricing.baseUSD} USD`}
                                                 </span>
                                             </div>
-                                            <div className="flex justify-between text-gray-600">
+                                            <div className="flex justify-between text-gray-600 text-xs">
                                                 <span>Tarifa de limpieza y desinfección</span>
                                                 <span className="font-semibold text-charcoal-900">
-                                                    {currency === 'COP' ? `$120.000 COP` : `$30 USD`}
+                                                    {currency === 'COP' ? `$${modalPricing.cleaningCOP.toLocaleString('es-CO')} COP` : `$${modalPricing.cleaningUSD} USD`}
                                                 </span>
                                             </div>
-                                            <div className="flex justify-between text-gray-600">
+                                            <div className="flex justify-between text-gray-600 text-xs">
                                                 <span>Impuestos y tasas hoteleras (19%)</span>
                                                 <span className="font-semibold text-charcoal-900">
-                                                    {currency === 'COP' ? `$${Math.round(selectedProperty.priceCOP * 3 * 0.19).toLocaleString('es-CO')} COP` : `$${Math.round(selectedProperty.priceUSD * 3 * 0.19)} USD`}
+                                                    {currency === 'COP' ? `$${modalPricing.taxCOP.toLocaleString('es-CO')} COP` : `$${modalPricing.taxUSD} USD`}
                                                 </span>
                                             </div>
                                             <div className="pt-3 border-t border-ivory-200 flex justify-between text-base font-bold text-forest-900">
                                                 <span>Total estimado</span>
                                                 <span>
                                                     {currency === 'COP' 
-                                                        ? `$${(selectedProperty.priceCOP * 3 + 120000 + Math.round(selectedProperty.priceCOP * 3 * 0.19)).toLocaleString('es-CO')} COP`
-                                                        : `$${selectedProperty.priceUSD * 3 + 30 + Math.round(selectedProperty.priceUSD * 3 * 0.19)} USD`
+                                                        ? `$${modalPricing.totalCOP.toLocaleString('es-CO')} COP`
+                                                        : `$${modalPricing.totalUSD} USD`
                                                     }
                                                 </span>
                                             </div>
                                         </div>
 
-                                        <div className="flex items-center space-x-3">
+                                        <div className="flex items-center space-x-3 pt-2">
                                             <button 
+                                                type="button"
                                                 onClick={() => setIsBookingModalOpen(false)}
                                                 className="w-1/3 bg-ivory-100 hover:bg-ivory-200 text-charcoal-800 font-semibold py-3.5 rounded-xl text-sm transition-all"
                                             >
                                                 Cancelar
                                             </button>
                                             <button 
-                                                onClick={() => setIsConfirmed(true)}
+                                                type="submit"
                                                 className="w-2/3 bg-amber-600 hover:bg-amber-700 text-white font-semibold py-3.5 rounded-xl text-sm shadow-lg hover:shadow-amber-600/30 transition-all flex items-center justify-center space-x-2"
                                             >
                                                 <i data-lucide="check-circle" className="w-4 h-4"></i>
-                                                <span>Confirmar y Reservar</span>
+                                                <span>Solicitar Reserva con Asesor</span>
                                             </button>
                                         </div>
-                                    </div>
+                                    </form>
                                 )}
                             </div>
                         </motion.div>
